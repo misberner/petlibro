@@ -85,7 +85,7 @@ class PetLibroSession:
 
         if self.token is not None:
             kwargs["headers"]["token"] = self.token
-            _LOGGER.debug(f"Using token: {self.token}")
+            _LOGGER.debug("Using token from config entry")
         else:
             _LOGGER.warning("No token available for request. Attempting to log in...")
 
@@ -107,7 +107,7 @@ class PetLibroSession:
                 # Trigger a re-login and get the new token
                 new_token = await self.re_login()
                 kwargs["headers"]["token"] = new_token
-                _LOGGER.debug(f"Retrying request with new token: {new_token}")
+                _LOGGER.debug("Retrying request with new token")
 
                 # Retry the request with the new token
                 async with self.websession.request(method, joined_url, **kwargs) as retry_resp:
@@ -158,7 +158,7 @@ class PetLibroSession:
 
                 # Save the new token in the config entry
                 if hasattr(self, 'api') and self.api.hass and self.api.config_entry:
-                    _LOGGER.debug(f"Saving new token to config entry: {self.token}")
+                    _LOGGER.debug("Saving new token to config entry")
                     self.api.hass.config_entries.async_update_entry(
                         self.api.config_entry,
                         data={**self.api.config_entry.data, "token": self.token}
@@ -200,7 +200,7 @@ class PetLibroAPI:
         # Load the saved token if available
         if config_entry and "token" in config_entry.data:
             self.token = config_entry.data["token"]
-            _LOGGER.debug(f"Loaded saved token: {self.token}")
+            _LOGGER.debug("Loaded saved token")
 
         self._last_api_call_times = {}  # To store last call time per device
         self._cached_responses = {}  # To store cached responses for short periods
@@ -238,7 +238,7 @@ class PetLibroAPI:
                 raise PetLibroAPIError("No token found during login.")
 
             self.session.token = data["token"]
-            _LOGGER.debug(f"Login successful, token: {self.session.token}")
+            _LOGGER.debug("Login successful")
             return self.session.token
 
         except Exception as e:
@@ -398,36 +398,53 @@ class PetLibroAPI:
             _LOGGER.error(f"Error fetching baseInfo for device {device_id}: {e}")
             raise PetLibroAPIError(f"Error fetching baseInfo for device {device_id}: {e}")
 
-    async def get_device_work_record(self, device_id: str) -> dict:
-        """Fetch real-time information for a device, with caching to prevent frequent requests."""
+    async def get_device_work_record(
+        self,
+        device_id: str,
+        record_types: list[str] | None = None,
+        size: int = 25,
+    ) -> dict:
+        """Fetch the work records of the past 30 days, newest day first.
+
+        The server applies the "type" filter (since 2026-12-11; before, it returned all
+        types regardless). record_types defaults to successful grain output only. If the
+        server rejects the requested types, the request is repeated without a filter.
+        """
+        if record_types is None:
+            record_types = ["GRAIN_OUTPUT_SUCCESS"]
+        cache_key = f"{device_id}_work_record_{','.join(record_types)}_{size}"
         now = utcnow()
-        last_call_time = self._last_api_call_times.get(f"{device_id}_work_record")
+        last_call_time = self._last_api_call_times.get(cache_key)
 
         if last_call_time and (now - last_call_time) < timedelta(seconds=10):
             _LOGGER.debug(f"Skipping workRecord request for {device_id}, using cached response.")
-            return self._cached_responses.get(f"{device_id}_work_record", {})
+            return self._cached_responses.get(cache_key, {})
 
+        thirty_days_ago = now - timedelta(days=30)
+        request = {
+            "deviceSn": device_id,
+            "startTime": int(thirty_days_ago.timestamp() * 1000),
+            "endTime": int(now.timestamp() * 1000),
+            "size": size,
+            "type": record_types,
+        }
         try:
-            thirty_days_ago = now - timedelta(days=30)
-            start_time = int(thirty_days_ago.timestamp() * 1000)
-            end_time = int(now.timestamp() * 1000)
+            try:
+                response_data = await self.session.request("POST", "/device/workRecord/list", json=request)
+            except PetLibroAPIError as err:
+                if len(record_types) <= 1:
+                    raise
+                _LOGGER.warning(
+                    "workRecord request with types %s failed (%s), retrying without type filter",
+                    record_types, err,
+                )
+                request.pop("type")
+                response_data = await self.session.request("POST", "/device/workRecord/list", json=request)
 
-            # Make the actual POST request
-            response_data = await self.session.request("POST", "/device/workRecord/list", json={
-                "deviceSn": device_id,
-                "startTime": start_time,
-                "endTime": end_time,
-                "size": 25,
-                "type": ["GRAIN_OUTPUT_SUCCESS"]
-            })
-
-            # Log and inspect what actually came back
             _LOGGER.debug("Raw response_data from workRecord: %s", response_data)
-            _LOGGER.debug("Type of response_data: %s", type(response_data))
 
-            # Just save whatever we got — don't attempt .json()
-            self._last_api_call_times[f"{device_id}_work_record"] = now
-            self._cached_responses[f"{device_id}_work_record"] = response_data
+            self._last_api_call_times[cache_key] = now
+            self._cached_responses[cache_key] = response_data
 
             return response_data
 

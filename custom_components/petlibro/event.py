@@ -41,6 +41,12 @@ ATTR_RECORD_TIME = "record_time"
 # Number of record IDs remembered per entity to avoid firing the same record twice.
 MAX_SEEN_RECORDS = 200
 
+# A record that was not seen before is only fired if it is at most this much older than the
+# newest record seen so far. The server returns a size-limited window, and when that window
+# reaches further back (e.g. after the server started applying the type filter on 2026-12-11)
+# old records show up for the first time; they must not fire as new events.
+MAX_RECORD_LAG_MS = 10 * 60 * 1000
+
 
 def _base_attributes(record: dict) -> dict[str, Any]:
     return {
@@ -89,6 +95,7 @@ class PetLibroEventEntity(PetLibroEntity[_DeviceT], EventEntity):
         super().__init__(device, hub, description)
         self._seen_record_ids: dict[str, None] = {}
         self._last_record_time: int | None = None
+        self._newest_seen_time: int | None = None
         self._baseline_done = False
 
     async def async_added_to_hass(self) -> None:
@@ -119,8 +126,14 @@ class PetLibroEventEntity(PetLibroEntity[_DeviceT], EventEntity):
             else:
                 new_records = [r for r in records if r["recordTime"] > self._last_record_time]
         else:
-            new_records = [r for r in records if r["id"] not in self._seen_record_ids]
+            min_time = (self._newest_seen_time or 0) - MAX_RECORD_LAG_MS
+            new_records = [
+                r for r in records
+                if r["id"] not in self._seen_record_ids and r["recordTime"] > min_time
+            ]
 
+        newest = max(record["recordTime"] for record in records)
+        self._newest_seen_time = max(self._newest_seen_time or 0, newest)
         for record in records:
             self._seen_record_ids[record["id"]] = None
         while len(self._seen_record_ids) > MAX_SEEN_RECORDS:

@@ -10,6 +10,7 @@ from typing import cast
 from logging import getLogger
 from homeassistant.util import dt as dt_util
 from ..work_records import (
+    WORK_RECORD_TYPES,
     FEEDING_MANUAL,
     FEEDING_OTHER,
     FEEDING_SCHEDULED,
@@ -54,7 +55,9 @@ class PolarWetFoodFeeder(Device):
 
         # Fetched separately so a workRecord failure doesn't block the main device data.
         try:
-            get_work_record = await self.api.get_device_work_record(self.serial)
+            get_work_record = await self.api.get_device_work_record(
+                self.serial, record_types=WORK_RECORD_TYPES, size=50
+            )
             self.update_data({
                 "workRecord": get_work_record if get_work_record is not None else [],
             })

@@ -18,6 +18,12 @@ PET_VISIT_ATE = "ate"
 PET_VISIT_DETECTED = "detected"
 PET_VISIT_EVENT_TYPES = [PET_VISIT_ATE, PET_VISIT_DETECTED]
 
+# Record types the Polar Wet Food Feeder needs from /device/workRecord/list. Since 2026-12-11 the
+# server honours the request's "type" filter, so every type used here must be requested:
+# GRAIN_OUTPUT_SUCCESS (feeding done, lid closed), WET_GRAIN_EVENT (lid opened by a manual
+# feeding, lid auto-closed after 4 h) and DETECTION_EVENT (pet visits with eating duration).
+WORK_RECORD_TYPES = ["GRAIN_OUTPUT_SUCCESS", "WET_GRAIN_EVENT", "DETECTION_EVENT"]
+
 
 def parse_params(record: dict) -> dict[str, Any]:
     """Return the record's JSON-encoded params as a dict ({} if absent/invalid)."""
